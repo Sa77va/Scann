@@ -132,6 +132,9 @@ select { width: 100%; min-width: 0; min-height: 48px; padding: 0 10px; border: 1
 .cam video { display: block; width: 100%; aspect-ratio: 4 / 3; max-height: 52vh; object-fit: cover; }
 .aim { position: absolute; inset: 22% 8%; border: 2px solid rgba(255, 255, 255, 0.9); border-radius: 8px; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.28); pointer-events: none; }
 .cam.ok .aim { border-color: #5fe0a0; }
+.cam.armed .aim { border-color: #ffd34d; }
+.camCtl { display: grid; gap: 4px; }
+#scanNow { min-height: 58px; font-size: 18px; }
 .camBar { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 8px; justify-content: flex-end; }
 .camBar .btn { min-height: 40px; padding: 0 12px; background: rgba(0, 0, 0, 0.62); border-color: rgba(255, 255, 255, 0.5); color: #fff; }
 @media (max-width: 380px) { .pair { grid-template-columns: 1fr; } }
@@ -171,7 +174,11 @@ select { width: 100%; min-width: 0; min-height: 48px; padding: 0 10px; border: 1
           <button type="button" class="btn" id="camStop">Kamera aus</button>
         </div>
       </div>
-      <p class="hint">Barcode ruhig in den Rahmen halten. Derselbe Code zählt nur einmal, solange er im Bild bleibt. Für mehrere Stück die Menge pro Scan ändern.</p>
+      <div class="camCtl" id="camCtl" hidden>
+        <button type="button" class="btn primary" id="scanNow">Jetzt scannen</button>
+        <label class="chk"><input type="checkbox" id="autoScan"> Automatisch scannen</label>
+      </div>
+      <p class="hint">Barcode in den Rahmen halten und auf „Jetzt scannen“ tippen. Dazwischen kannst du in Ruhe die Menge ändern. Mit „Automatisch scannen“ zählt die Kamera von selbst, derselbe Code aber nur einmal, solange er im Bild bleibt.</p>
     </div>
     <p id="status" role="status" aria-live="polite"></p>
   </section>
@@ -364,7 +371,7 @@ function importRows(rows, o) {
 
 (function () {
   var KEY = "lagerscan-v1";
-  var S = { mode: "order", kennung: "0006", perScan: "1", stripPre: true, lists: { order: [], count: [] } };
+  var S = { mode: "order", kennung: "0006", perScan: "1", stripPre: true, autoScan: false, lists: { order: [], count: [] } };
   var dl = true;
   var hlIndex = -1;
   var clearArmed = false;
@@ -388,6 +395,7 @@ function importRows(rows, o) {
         if (typeof d.kennung === "string") S.kennung = d.kennung;
         if (typeof d.perScan === "string") S.perScan = d.perScan;
         if (typeof d.stripPre === "boolean") S.stripPre = d.stripPre;
+        if (typeof d.autoScan === "boolean") S.autoScan = d.autoScan;
       }
     } catch (e) {}
   }
@@ -622,18 +630,32 @@ function importRows(rows, o) {
       o.stop(audioCtx.currentTime + 0.09);
     } catch (e) {}
   }
+  var armedUntil = 0, armTimer = 0;
+  function disarm() {
+    armedUntil = 0;
+    clearTimeout(armTimer);
+    $("camBox").classList.remove("armed");
+  }
   function onScan(text) {
     var now = Date.now();
-    var same = text === lastCode && now - lastAt < 1500;
-    lastCode = text;
-    lastAt = now;
-    if (same) return;
+    if (S.autoScan) {
+      var same = text === lastCode && now - lastAt < 1500;
+      lastCode = text;
+      lastAt = now;
+      if (same) return;
+    } else {
+      if (now > armedUntil) return;
+      disarm();
+    }
     addCode(text, parseQty(perIn.value) || 1, true);
     beep();
     try { if (navigator.vibrate) navigator.vibrate(40); } catch (e) {}
     var box = $("camBox");
     box.classList.add("ok");
     setTimeout(function () { box.classList.remove("ok"); }, 450);
+  }
+  function camReadyText() {
+    return S.autoScan ? "Kamera läuft. Barcode ruhig in den Rahmen halten." : "Kamera läuft. Zum Scannen auf „Jetzt scannen“ tippen.";
   }
   function camErrorText(e) {
     var n = e && e.name;
@@ -648,7 +670,9 @@ function importRows(rows, o) {
     reader = null;
     torchTrack = null;
     torchOn = false;
+    disarm();
     $("camBox").hidden = true;
+    $("camCtl").hidden = true;
     $("camBtn").hidden = false;
     $("torchBtn").hidden = true;
     $("torchBtn").textContent = "Licht";
@@ -666,6 +690,8 @@ function importRows(rows, o) {
     lastCode = "";
     lastAt = 0;
     $("camBox").hidden = false;
+    $("camCtl").hidden = false;
+    $("scanNow").hidden = S.autoScan;
     $("camBtn").hidden = true;
     say("Kamera startet …");
     rd.decodeFromConstraints(
@@ -674,7 +700,7 @@ function importRows(rows, o) {
       function (result) { if (result && camOn) onScan(result.getText()); }
     ).then(function () {
       if (!camOn) return;
-      say("Kamera läuft. Barcode ruhig in den Rahmen halten.");
+      say(camReadyText());
       var st = $("camVideo").srcObject;
       var tr = st && st.getVideoTracks && st.getVideoTracks()[0];
       var caps = tr && tr.getCapabilities ? tr.getCapabilities() : null;
@@ -683,6 +709,28 @@ function importRows(rows, o) {
   }
   $("camBtn").addEventListener("click", startCam);
   $("camStop").addEventListener("click", function () { stopCam(); say("Kamera aus."); });
+  $("scanNow").addEventListener("click", function () {
+    if (!camOn) return;
+    armedUntil = Date.now() + 5000;
+    $("camBox").classList.add("armed");
+    say("Suche Barcode …");
+    clearTimeout(armTimer);
+    armTimer = setTimeout(function () {
+      if (armedUntil && Date.now() >= armedUntil - 50) {
+        disarm();
+        say("Kein Barcode erkannt. Näher heran oder ruhiger halten, dann nochmal tippen.", "warn");
+      }
+    }, 5000);
+  });
+  $("autoScan").addEventListener("change", function () {
+    S.autoScan = $("autoScan").checked;
+    save();
+    disarm();
+    lastCode = "";
+    lastAt = 0;
+    $("scanNow").hidden = S.autoScan;
+    if (camOn) say(camReadyText());
+  });
   $("torchBtn").addEventListener("click", function () {
     if (!torchTrack) return;
     var want = !torchOn;
@@ -820,6 +868,7 @@ function importRows(rows, o) {
   perIn.value = S.perScan;
   kIn.value = S.kennung;
   spIn.checked = S.stripPre;
+  $("autoScan").checked = S.autoScan;
   render();
 
 })();
