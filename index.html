@@ -230,6 +230,8 @@ select { width: 100%; min-width: 0; min-height: 48px; padding: 0 10px; border: 1
   <details>
     <summary>Einstellungen</summary>
     <div class="detailbody">
+      <label class="chk"><input type="checkbox" id="stripPre" checked> Zahl mit Punkt am Anfang entfernen</label>
+      <p class="hint">Aus 03.RHSH16PP wird RHSH16PP. Gilt für Scan, Eingabe und Import, nur für 1 bis 2 Ziffern vor dem Punkt. Bereits erfasste Positionen bleiben unverändert. Schalte es aus, wenn eine echte Artikelnummer so beginnt, zum Beispiel 12.5.</p>
       <div class="field">
         <label for="kennung">Kennung in der UGS-Datei (4 Ziffern)</label>
         <input id="kennung" class="small-in" type="text" inputmode="numeric" maxlength="4" value="0006">
@@ -265,6 +267,8 @@ function parseUgs(text) {
   });
 }
 function cleanCode(s) { return String(s).replace(/[\u0000-\u001f\u007f]/g, "").trim(); }
+/* Entfernt einen Vorsatz aus 1-2 Ziffern und Punkt, z. B. 03.RHSH16PP -> RHSH16PP. Es muss etwas danach folgen. */
+function stripPrefix(a) { var m = /^\d{1,2}\.\s*(?=\S)/.exec(a); return m ? a.slice(m[0].length) : a; }
 function articleProblem(a) {
   if (a.length > ART_W) return "zu lang (" + a.length + " Zeichen, max. " + ART_W + ")";
   if (/[^\x20-\x7e]/.test(a)) return "Sonderzeichen";
@@ -347,6 +351,7 @@ function importRows(rows, o) {
   var map = Object.create(null), order = [], skipped = 0;
   rows.slice(o.header ? 1 : 0).forEach(function (r) {
     var a = cleanCode(r[o.art] || "");
+    if (o.strip) a = stripPrefix(a);
     if (!a) { skipped++; return; }
     var q = 1;
     if (o.qty >= 0) { q = parseQty(r[o.qty] || ""); if (q === null) { skipped++; return; } }
@@ -359,7 +364,7 @@ function importRows(rows, o) {
 
 (function () {
   var KEY = "lagerscan-v1";
-  var S = { mode: "order", kennung: "0006", perScan: "1", lists: { order: [], count: [] } };
+  var S = { mode: "order", kennung: "0006", perScan: "1", stripPre: true, lists: { order: [], count: [] } };
   var dl = true;
   var hlIndex = -1;
   var clearArmed = false;
@@ -382,6 +387,7 @@ function importRows(rows, o) {
         if (d.mode === "count") S.mode = "count";
         if (typeof d.kennung === "string") S.kennung = d.kennung;
         if (typeof d.perScan === "string") S.perScan = d.perScan;
+        if (typeof d.stripPre === "boolean") S.stripPre = d.stripPre;
       }
     } catch (e) {}
   }
@@ -470,6 +476,8 @@ function importRows(rows, o) {
 
   function addCode(raw, amount, viaPhoto) {
     var code = cleanCode(raw);
+    var note = "";
+    if (S.stripPre) { var cut = stripPrefix(code); if (cut !== code) { note = " (aus " + code + ")"; code = cut; } }
     if (!code) return;
     var amt = amount || 1;
     var list = items();
@@ -477,11 +485,11 @@ function importRows(rows, o) {
     for (var i = 0; i < list.length; i++) if (list[i].a === code) { idx = i; break; }
     if (idx >= 0) {
       list[idx].q = Math.round((list[idx].q + amt) * 1000) / 1000;
-      say(code + ": jetzt " + fmtDE(list[idx].q), "ok");
+      say(code + ": jetzt " + fmtDE(list[idx].q) + note, "ok");
     } else {
       list.push({ a: code, q: amt, t: Date.now() });
       idx = list.length - 1;
-      say(code + ": neu mit " + fmtDE(amt), "ok");
+      say(code + ": neu mit " + fmtDE(amt) + note, "ok");
     }
     hlIndex = idx;
     save();
@@ -559,8 +567,9 @@ function importRows(rows, o) {
   });
 
 
-  var kIn = $("kennung");
+  var kIn = $("kennung"), spIn = $("stripPre");
   kIn.addEventListener("input", function () { S.kennung = kIn.value.trim(); save(); render(); });
+  spIn.addEventListener("change", function () { S.stripPre = spIn.checked; save(); if (imp && !imp.ugs) refreshImp(); });
 
   function stamp() {
     var d = new Date();
@@ -712,7 +721,7 @@ function importRows(rows, o) {
     qtySel.value = q0;
   }
   function refreshImp() {
-    var o = { header: $("impHeader").checked, art: Number($("impArt").value), qty: Number($("impQty").value) };
+    var o = { header: $("impHeader").checked, art: Number($("impArt").value), qty: Number($("impQty").value), strip: S.stripPre };
     if (o.qty >= 0 && o.qty === o.art) {
       imp.res = { items: [], skipped: 0 };
       $("impInfo").textContent = "Nummer und Menge stehen in derselben Spalte. Bitte eine andere wählen.";
@@ -810,6 +819,7 @@ function importRows(rows, o) {
   load();
   perIn.value = S.perScan;
   kIn.value = S.kennung;
+  spIn.checked = S.stripPre;
   render();
 
 })();
